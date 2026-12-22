@@ -55,6 +55,12 @@ func run() error {
 
 	// データベース接続を制限し、スキーマの準備を起動時に検査する。
 	cfg.Timeout = 3 * time.Second
+	cfg.ReadTimeout = 5 * time.Second
+	cfg.WriteTimeout = 5 * time.Second
+	if err := configureOCITLS(cfg); err != nil {
+		return err
+	}
+
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return errors.New("invalid database configuration")
