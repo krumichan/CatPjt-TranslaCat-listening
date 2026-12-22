@@ -1,0 +1,7 @@
+/out/
+/media/
+/listening
+*.exe
+.env*
+*.test
+coverage.out
