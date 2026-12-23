@@ -1,49 +1,146 @@
 # TranslaCat Listening
 
-일본어 대본을 회차별 음원으로 만들고, 대사 시각과 학습자의 보관·복습 표시를 제공한다.
+> 일본어 대화를 회차별로 제작하고, 자막에 맞춰 원하는 문장을 다시 들을 수 있도록 돕는 Go 서비스입니다.<br>
+> 日本語の会話をエピソードごとに制作し、字幕に合わせて聞きたい台詞を聞き直せるようにする Go サービスです。
 
-- `cmd/record`는 신뢰된 원고와 녹음 파일을 처리하는 오프라인 명령이다. 서버에서 사용자 요청으로 합성을 시작하지 않는다.
-- `cmd/listening`은 Gin 기반 내부 서버다. Core가 검증한 사용자 요청만 처리한다.
-- `internal/catalog`, `internal/recording`, `internal/review`에 각 기능의 규칙과 저장 구현을 모았다.
-- `content/starter.json`에 라디오, 쇼츠, 생활 대화, 연속극의 일본어·한국어 원고와 읽는 법을 담았다.
+[개요 / 概要](#overview) · [구조 / 構成](#architecture) · [실행 / 起動](#setup) · [설정 / 設定](#configuration) · [API](#api) · [게시 / 配信](#publish) · [테스트 / テスト](#tests)
 
-## 사전 준비
+<a id="overview"></a>
 
-Go 1.25 이상과 FFmpeg를 사용한다. 녹음 도구와 API를 별도로 빌드한다.
+## 1. 무엇을 할 수 있나요? / できること
+
+팟캐스트, 듣기 쇼츠, 라디오는 같은 회차·대사 구조를 사용합니다. 각 발화에 화자, 일본어 원문, 읽는 법, 한국어 뜻과 시작·종료 시각을 연결합니다. 학습자는 한 문장을 보관하거나 다시 듣기에 추가할 수 있습니다. 두 표시는 서로 독립적입니다.
+
+ポッドキャスト、リスニングショート、ラジオは共通のエピソードと台詞の構造を使います。話者、日本語の原文、読み方、韓国語訳、開始・終了時刻を発話ごとに記録します。お気に入りへの保存と聞き直しの指定は、それぞれ独立して変更できます。
+
+- [Frontend](https://github.com/krumichan/CatPjt-TranslaCat-fe)에서 재생·자막·속도 조절을 담당합니다. [Core](https://github.com/krumichan/CatPjt-TranslaCat-be)가 사용자 인증과 내부 API 중계를 담당합니다.
+- 再生・字幕表示・速度調整は Frontend が担当し、ユーザー認証と内部 API への中継は Core が担当します。
+- 공개용 대화의 기본 목소리는 OpenAI Marin·Cedar입니다. Fish 1·2는 관리자 전용입니다. 소스 공개 범위에 음성 원본, 운영 음원, 모델, 계정 기록은 포함되지 않습니다.
+- 公開用の会話には標準で OpenAI の Marin・Cedar を使います。Fish 1・2 は管理者専用です。参照音声、配信用音源、モデル、アカウントの記録は公開ソースに含みません。
+
+<a id="architecture"></a>
+
+## 2. 서비스 구조 / サービス構成
+
+```mermaid
+flowchart LR
+    Script[Script + WAV] --> Record[cmd/record]
+    Record --> Catalog[Study catalog]
+    Record --> Media[Reviewed audio]
+    Media --> Web[Frontend]
+    Web --> Core
+    Core --> API[cmd/listening]
+    Catalog --> API
+    API --> MySQL[(listening_mark)]
+```
+
+| 경로 / パス | 담당 / 役割 |
+| --- | --- |
+| `cmd/record` · `internal/recording` | 오프라인 녹음 조립, 자막 시각 계산 / オフラインでの音声結合、字幕時刻の計算 |
+| `cmd/listening` · `internal/httpapi` | Gin 서버와 Core 요청 검증 / Gin サーバーと Core からのリクエスト検証 |
+| `internal/catalog` | 원고·음원·대사 구간 검사 / 台本・音源・台詞区間の検査 |
+| `internal/review` · `migrations` | 계정별 표시와 MySQL 스키마 / アカウントごとのマークと MySQL スキーマ |
+| `content/starter.json` | 라디오·쇼츠·생활 대화·연속극 예제 / ラジオ・ショート・日常会話・連続ドラマのサンプル |
+| `tools/radio` | 대화 연출, 후보 평가, 편집, 게시 전 검사 / 会話の演出、候補の評価、編集、配信前の検査 |
+
+재생 요청은 합성을 시작하지 않습니다. 제작 도구만 신뢰된 원고와 녹음 파일을 읽습니다.<br>
+再生リクエストで音声合成が始まることはありません。信頼済みの台本と録音ファイルは制作ツールが読み込みます。
+
+<a id="setup"></a>
+
+## 3. 로컬에서 시작하기 / ローカルでの起動
+
+Go 1.25 이상이 필요합니다. 녹음 조립에는 FFmpeg, API 실행에는 별도의 테스트용 MySQL 스키마를 준비하세요.<br>
+Go 1.25 以上を使用します。音声の結合には FFmpeg、API の起動にはテスト専用の MySQL スキーマが必要です。
 
 ```sh
-go test -mod=readonly ./...
 mkdir -p out
 go build -mod=readonly -o out/record ./cmd/record
 go build -mod=readonly -o out/listening ./cmd/listening
 ```
 
-## 음원 준비
+### WAV로 회차 만들기 / WAV からエピソードを作成
 
-이미 녹음한 자료가 있으면 `LISTENING_WAV_DIR` 아래에 `<episode-id>/000.wav`부터 대사 순서대로 놓는다. 각 대사의 앞뒤 긴 무음을 제거한다. 제삼자 자료는 배포 권한과 화자 동의를 확인한 뒤 사용한다. 파일이 누락되면 실패하며 외부 합성을 호출하지 않는다.
+`media/<episode-id>/000.wav`부터 대사 순서대로 파일을 놓고 긴 무음을 다듬습니다. 매번 새 출력 폴더를 사용하세요. 아래 예제의 URL은 실제 게시 전에 교체합니다.<br>
+`media/<episode-id>/000.wav` から台詞順にファイルを配置し、前後の長い無音を取り除きます。毎回新しい出力先を使い、配信前に例示用 URL を置き換えてください。
 
 ```sh
 LISTENING_WAV_DIR=./media ./out/record content/starter.json release-01 https://media.example.invalid/listening
 ```
 
-녹음 폴더를 지정하지 않으면 별도로 구성한 공용 TTS가 Fish Audio를 사용한다. 이 경로는 비용이 발생한다. `LISTENING_TTS_URL`과 전용 `TTS_LISTEN_TOKEN`은 녹음 작업에만 주입한다. 서버의 Fish 설정은 공용 TTS가 관리한다. 참조 ID와 API 키는 원고나 웹에 입력하지 않는다.
+- WAV 폴더를 지정하면 파일 누락 시 중단합니다. 24 kHz 모노 PCM으로 변환하고 대사 사이에 320 ms를 추가합니다. 샘플 수로 시각을 계산하고 회차별 AAC와 검증된 `catalog.json`을 생성합니다.
+- WAV フォルダーを指定した場合、ファイルが足りなければ停止します。24 kHz モノラル PCM に変換し、台詞間に 320 ms の間隔を入れます。サンプル数から時刻を計算し、各話の AAC と検証済みの `catalog.json` を出力します。
+- **비용 주의 / 課金に注意** — WAV 폴더를 생략하면 별도 TTS 설정을 사용하며 비용이 발생할 수 있습니다. Fish 녹음은 美奈와 蓮만 지원합니다. 다른 화자는 첫 합성 전에 거부합니다.<br>
+  WAV フォルダーを省略すると、別途設定した TTS が使われ、料金が発生する場合があります。Fish 収録では美奈と蓮だけを受け付け、他の話者は合成前に検出します。
 
-- 美奈는 `fish-audio-01`, 蓮은 `fish-audio-02`를 쓴다. Fish 수록 시 전체 대본에서 두 사람 외의 화자가 발견되면 첫 합성 전에 회차와 대사 번호를 출력하고 중단한다. 대사 번호는 0부터 시작한다.
-- 대본에서 회차 ID는 변경하지 않는 리비전 식별자다. 기존 대사 순서를 바꾸거나 뜻을 바꾸면 새 ID를 부여한다.
-- 예시 URL은 실제 배포용 미디어 주소로 바꾼다. 대상 디렉터리는 매번 새로 지정한다.
-- 모든 WAV를 24 kHz 모노 PCM으로 변환하고 대사 사이에 320 ms를 넣는다. 표본 수로 자막 시간을 계산하고 회차당 AAC 한 파일로 인코딩한다.
-- 공개 전 검수한 음원만 해당 URL로 올린다. 업로드와 Range 재생 확인 후 완성된 `catalog.json`을 API에 읽기 전용으로 연결한다. 원고와 개인 기록은 미디어 버킷에 두지 않는다.
+### 내부 API 실행 / 内部 API の起動
 
-## 내부 API
+테스트 DB에 [001_listening.sql](migrations/001_listening.sql)을 적용합니다. 런타임 계정에는 DDL 권한을 주지 않습니다. 아래 설정을 안전하게 주입한 다음 실행하세요.<br>
+テスト DB に [001_listening.sql](migrations/001_listening.sql) を適用します。実行用アカウントには DDL 権限を与えません。次の設定を安全に渡してから起動してください。
 
-별도 테스트 스키마에 `migrations/001_listening.sql`을 적용한다. 런타임에는 테이블 생성 권한을 주지 않는다. `LISTENING_DSN`에는 서버 인증서를 검증하는 MySQL DSN을, `LISTENING_CORE_TOKEN`에는 Core 전용의 32자 이상 무작위 값을 주입한다. `LISTENING_CATALOG`은 완성된 목록의 경로다. 서비스는 내부 8097 포트에서 기동한다.
+```sh
+LISTENING_ADDR=127.0.0.1:8097 LISTENING_CATALOG=release-01/catalog.json ./out/listening
+# 別の端末 / 다른 터미널
+curl -fsS http://127.0.0.1:8097/healthz
+```
 
-도쿄에서는 `LISTENING_ADDR=127.0.0.1:8097`로 제한한다. OCI MySQL 전용 연결은 DSN의 `tls=true`와 `OCI_MYSQL_CA_FILE`, `OCI_MYSQL_LEAF_SHA256`을 함께 지정한다. 서버 인증서의 DER SHA-256과 전용 CA 체인, 유효 기간과 용도를 검사한다. CA 파일에는 공개 인증서만 담고 서비스에서 읽기 전용으로 연결한다. 인증서 교체 전에 새 지문과 발급자를 확인하고 연결 풀을 다시 연다.
+<a id="configuration"></a>
 
-개발 중 브라우저 음성으로 대본을 확인할 때만 `LISTENING_PREVIEW=1`과 `LISTENING_CATALOG=content/starter.json`을 함께 사용한다. 일본어 합성을 지원하는 기기에서 웹으로 확인한다. 모바일은 준비된 HTTPS 음원을 사용한다.
+## 4. 환경 설정 / 環境設定
 
-## 일일 라디오 배포 후보
+| 변수 / 変数 | 사용 범위 / 用途 |
+| --- | --- |
+| `LISTENING_ADDR` | 내부 수신 주소, 기본값 `:8097` / 内部待受アドレス、既定値 `:8097` |
+| `LISTENING_DSN` | 인증서를 검증하는 MySQL 연결 / 証明書を検証する MySQL 接続 |
+| `LISTENING_CORE_TOKEN` | Core 전용 무작위 비밀값, 32자 이상 / Core 専用のランダムな秘密値、32 文字以上 |
+| `LISTENING_CATALOG` | 읽기 전용 학습 목록 경로 / 読み取り専用の学習用カタログ |
+| `LISTENING_PREVIEW` | 개발 중에만 `1`과 `content/starter.json` 사용 / 開発時だけ `1` と `content/starter.json` を併用 |
+| `OCI_MYSQL_CA_FILE` · `OCI_MYSQL_LEAF_SHA256` | OCI 전용 CA와 서버 인증서 지문, DSN에 `tls=true` 지정 / OCI 専用 CA とサーバー証明書の指紋、DSN に `tls=true` を指定 |
+| `LISTENING_WAV_DIR` | 사전 녹음 폴더 / 収録済み WAV ディレクトリ |
+| `LISTENING_TTS_URL` · `TTS_LISTEN_TOKEN` | TTS를 사용하는 제작 작업에만 주입 / TTS を使う収録ジョブだけに渡す |
 
-맥미니의 `tools/radio/mac_day.py`는 원고 확인, 새 녹음 평가, 기존 후보 재검증을 분리한다. 평가가 끝나면 `verified-release.json`의 두 카탈로그와 학습 목록 지문을 실제 파일과 대조한다. 이전 카탈로그 지문이 현재 운영본과 달라졌거나 성공 기록이 없으면 게시를 보류한다. `release/standard`만 공개 웹에 반영하고, `release/study.json`은 내부 서버의 학습 목록으로 사용한다. `release/fish`는 권한을 다시 검사하는 관리자 전용 인입에서만 제공한다.
+OCI 연결은 공개 CA 체인, 유효 기간, 용도, 서버 인증서의 DER SHA-256을 검사합니다. 교체 전에 발급자와 새 지문을 확인하고 연결 풀을 다시 여세요.<br>
+OCI 接続では公開 CA チェーン、有効期間、用途、サーバー証明書の DER SHA-256 を検証します。更新時は発行者と新しい指紋を確認してから接続プールを再作成してください。
 
-운영 배치와 검증 기록은 중앙 문서 저장소의 `repositories/listening/docs`에서 관리한다.
+<a id="api"></a>
+
+## 5. 내부 API / 内部 API
+
+`/healthz` 외에는 Core 인증과 검증된 사용자 ID가 필요합니다. 아래 상대 경로의 공통 접두사는 `/internal/v1/listening`입니다.<br>
+`/healthz` 以外は Core の認証と検証済みのユーザー ID が必要です。以下の共通プレフィックスは `/internal/v1/listening` です。
+
+| 요청 / リクエスト | 동작 / 処理 |
+| --- | --- |
+| `GET /catalog` | 학습 가능한 회차와 자막 / 学習できるエピソードと字幕 |
+| `GET /marks` | 현재 계정의 유효한 표시 / 現在のアカウントの有効なマーク |
+| `PUT /marks` | 한 표시의 최종 상태 지정 / 一つのマークの状態を指定 |
+| `DELETE /marks` | 현재 계정의 모든 표시 삭제 / 現在のアカウントのマークを全件削除 |
+
+```json
+{"episode":"radio-milk","line":0,"kind":"saved","enabled":true}
+```
+
+`line`은 0부터 시작합니다. `kind`는 `saved` 또는 `rewind`입니다. 대사 순서나 의미를 바꾸면 새 회차 ID를 부여합니다. 음성판마다 시각이 달라질 수 있으므로 학습 목록과 대사가 일치하는지 확인합니다.<br>
+`line` は 0 始まり、`kind` は `saved` または `rewind` です。台詞の順序や意味を変える場合は新しいエピソード ID を付けます。音声版によって時刻が異なるため、学習用カタログとの一致を確認します。
+
+<a id="publish"></a>
+
+## 6. 게시 전 확인 / 配信前の確認
+
+1. 원고와 음성 사용 권한, 화자 동의를 확인합니다. / 台本と音声の利用権、話者の同意を確認します。
+2. `tools/radio/mac_day.py`로 준비한 후보는 `verified-release.json`의 지문과 실제 파일을 대조합니다. 기존 목록이 변경되었으면 다시 검증합니다. / 候補のファイルと検証記録のハッシュを照合します。既存のカタログが変わった場合は再検証します。
+3. `release/standard`만 공개하며 `release/study.json`은 내부 학습용으로 사용합니다. `release/fish`의 목록과 음원은 요청마다 관리자 권한을 검사합니다. / 公開対象は `release/standard` のみです。学習用の `release/study.json` は内部で使い、`release/fish` の一覧と音源は毎回管理者権限を確認します。
+4. 모바일에서 구간 재생과 자막 동기화를 확인합니다. / モバイルで Range 再生と字幕の同期を確認します。
+
+<a id="tests"></a>
+
+## 7. 테스트와 문제 해결 / テストとトラブルシューティング
+
+```sh
+go test -mod=readonly ./...
+```
+
+- **400** — 회차 ID, 대사 번호, 표시 종류와 필수 필드를 확인합니다. / エピソード ID、台詞番号、マークの種類と必須項目を確認します。
+- **401** — Core의 서비스 인증과 사용자 식별 전달을 확인합니다. / Core のサービス認証とユーザー識別情報の引き渡しを確認します。
+- **503** — DB 연결, 스키마, 인증서 상태를 점검합니다. / DB 接続、スキーマ、証明書を確認します。
+- **자막 불일치 / 字幕のずれ** — 음원과 목록이 같은 판에서 생성됐는지 확인합니다. / 音源とカタログが同じ版から生成されたか確認します。
