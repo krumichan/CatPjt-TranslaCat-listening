@@ -10,6 +10,7 @@ import (
 func TestSelectSource(t *testing.T) {
 	// 準備
 	t.Setenv("LISTENING_WAV_DIR", "")
+	t.Setenv("LISTENING_CAST_FILE", "")
 	t.Setenv("LISTENING_TTS_URL", "https://example.invalid")
 	t.Setenv("TTS_LISTEN_TOKEN", "test-only-listening-voice")
 	episodes := []catalog.Episode{
