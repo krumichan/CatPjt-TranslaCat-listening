@@ -28,7 +28,10 @@ func selectSource(episodes []catalog.Episode) (recording.Source, error) {
 	}
 
 	// 未登録の話者が後半にいても、最初の有料リクエストより前に中止する。
-	voices := map[string]string{"美奈": "fish-audio-01", "蓮": "fish-audio-02"}
+	voices, err := loadCast(os.Getenv("LISTENING_CAST_FILE"))
+	if err != nil {
+		return nil, err
+	}
 	for _, ep := range episodes {
 		for i, line := range ep.Lines {
 			if _, ok := voices[line.Speaker]; !ok {
